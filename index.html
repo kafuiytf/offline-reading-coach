@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Offline Reading Coach: prototype</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1117);--ink:light-dark(#14213d,#e8ecf4);--muted:light-dark(#5b6476,#9aa4b6);--navy:#14213d;--gold:#f2b705;--ok:light-dark(#0a7a45,#4fd18b);--bad:light-dark(#c0392b,#ff7b6b);--card:light-dark(#f4f6fa,#161c26)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Calibri,"Segoe UI",Roboto,Arial,sans-serif;overflow-x:clip}
+main{max-width:760px;margin:0 auto;padding:0 16px 48px}
+button,select,input{font:inherit;font-size:16px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{background:var(--navy);color:#fff;padding:28px 16px 24px}
+header div{max-width:760px;margin:0 auto}
+header h1{margin:0 0 6px;font-size:clamp(28px,6vw,40px);line-height:1.1}
+header p{margin:0;color:#d6dcea}
+.tag{display:inline-block;background:var(--gold);color:#14213d;font-weight:700;padding:2px 10px;border-radius:4px;margin-bottom:10px;font-size:14px}
+</style>
+<header><div>
+<span class="tag">Prototype, not yet tested with learners</span>
+<h1>Offline Reading Coach</h1>
+<p>Read a passage aloud. A small open speech model running on this device listens and checks your reading. Your voice is never uploaded.</p>
+</div></header>
+
+<main>
+<style>
+section{margin-top:24px}
+h2{font-size:20px;margin:0 0 10px}
+.passage{background:var(--card);border-left:6px solid var(--gold);padding:16px;border-radius:6px;font-size:21px;line-height:1.7}
+.passage span{padding:0 1px;border-radius:3px}
+.passage .ok{color:var(--ok);font-weight:700}
+.passage .miss{color:var(--bad);text-decoration:underline wavy;font-weight:700}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+select,button,.file{min-height:44px;padding:8px 16px;border-radius:6px;border:2px solid var(--navy);background:var(--bg);color:var(--ink)}
+button.main{background:var(--navy);color:#fff;font-weight:700}
+button:disabled{opacity:.5}
+button:focus-visible,select:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+#status{color:var(--muted);margin-top:10px;min-height:1.5em;overflow-wrap:anywhere}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.stat{background:var(--card);border-radius:6px;padding:12px}
+.stat b{display:block;font-size:30px;line-height:1.1}
+.stat small{color:var(--muted)}
+#band{margin-top:12px;font-weight:700}
+#heard{color:var(--muted)}
+footer{margin-top:36px;font-size:14px;color:var(--muted)}
+</style>
+
+<section>
+<h2>1. Choose a passage</h2>
+<div class="row"><select id="level" aria-label="Passage level"></select></div>
+<p class="passage" id="passage"></p>
+</section>
+
+<section>
+<h2>2. Read it aloud</h2>
+<div class="row">
+<button class="main" id="rec" disabled>Loading model…</button>
+<label class="file">Or upload a recording <input type="file" id="file" accept="audio/*" hidden></label>
+</div>
+<div id="status">The speech model (about 40 MB) downloads once, then works without internet.</div>
+</section>
+
+<section id="results" hidden>
+<h2>3. Results</h2>
+<div class="stats">
+<div class="stat"><b id="acc">0%</b><small>Accuracy</small></div>
+<div class="stat"><b id="wcpm">0</b><small>Words correct per minute</small></div>
+<div class="stat"><b id="missed">0</b><small>Words to practise</small></div>
+</div>
+<p id="band"></p>
+<p id="heard"></p>
+</section>
+
+<footer>
+<p>Green words were read correctly; red words were missed or misread. Accuracy bands use the common independent (95% and above), instructional (90 to 94%) and frustration (below 90%) levels; they are not yet calibrated for Ghanaian learners.</p>
+<p>Uses the open Whisper tiny English model through Transformers.js, running in your browser. A project of YEdTech Foundation, Ghana. Passages are original sample texts.</p>
+</footer>
+</main>
+
+<script type="module">
+{
+// SCORING START
+const norm = s => s.toLowerCase().replace(/[’']/g, "").replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter(Boolean);
+
+// Word-level alignment (edit distance) between passage and what was heard.
+function align(ref, hyp) {
+  const n = ref.length, m = hyp.length;
+  const d = Array.from({ length: n + 1 }, (_, i) => Array.from({ length: m + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)));
+  for (let i = 1; i <= n; i++)
+    for (let j = 1; j <= m; j++)
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (ref[i - 1] === hyp[j - 1] ? 0 : 1));
+  const marks = new Array(n).fill(false);
+  let i = n, j = m;
+  while (i > 0 && j > 0) {
+    if (ref[i - 1] === hyp[j - 1] && d[i][j] === d[i - 1][j - 1]) { marks[i - 1] = true; i--; j--; }
+    else if (d[i][j] === d[i - 1][j - 1] + 1) { i--; j--; }
+    else if (d[i][j] === d[i - 1][j] + 1) { i--; }
+    else { j--; }
+  }
+  return marks;
+}
+
+function score(passage, heard, seconds) {
+  const ref = norm(passage), hyp = norm(heard);
+  const marks = align(ref, hyp);
+  const correct = marks.filter(Boolean).length;
+  const accuracy = ref.length ? correct / ref.length : 0;
+  const wcpm = seconds > 0 ? Math.round(correct / (seconds / 60)) : 0;
+  const band = accuracy >= 0.95 ? "Independent: ready for harder text" : accuracy >= 0.9 ? "Instructional: right level to practise with support" : "Frustration: try an easier passage first";
+  return { marks, correct, total: ref.length, accuracy, wcpm, band };
+}
+// SCORING END
+
+const passages = [
+  { name: "Level 1: Ama's market day", text: "Ama goes to the market with her mother. They buy tomatoes, onions and fish. Ama carries the small bag. Her mother carries the big basket. They walk home together in the warm sun." },
+  { name: "Level 2: The school garden", text: "Every Friday, our class works in the school garden. We water the young plants and pull out the weeds. Last term we grew okra and pepper. Our teacher sold some at the market and bought new books for the library." },
+  { name: "Level 3: Saving water", text: "During the dry season, many communities struggle to find clean water. Families often walk long distances to collect it. Simple habits can help: closing taps properly, reusing water for plants, and collecting rainwater when the rains return. Small actions, repeated by many people, make a real difference." }
+];
+
+const $ = id => document.getElementById(id);
+const level = $("level"), passageEl = $("passage"), rec = $("rec"), status = $("status");
+level.innerHTML = passages.map((p, i) => `<option value="${i}">${p.name}</option>`).join("");
+
+function showPassage(marks) {
+  const words = passages[level.value].text.split(/\s+/);
+  let k = 0;
+  passageEl.innerHTML = words.map(w => {
+    const hasWord = norm(w).length > 0;
+    const cls = marks && hasWord ? (marks[k++] ? "ok" : "miss") : "";
+    const safe = w.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    return `<span class="${cls}">${safe}</span>`;
+  }).join(" ");
+}
+level.addEventListener("change", () => { showPassage(null); $("results").hidden = true; });
+showPassage(null);
+
+let transcriber = null;
+(async () => {
+  try {
+    const { pipeline } = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1");
+    transcriber = await pipeline("automatic-speech-recognition", "Xenova/whisper-tiny.en", {
+      progress_callback: p => {
+        if (p.status === "progress" && p.total) status.textContent = `Downloading speech model: ${Math.round(p.loaded / 1e6)} of ${Math.round(p.total / 1e6)} MB (${p.file})`;
+      }
+    });
+    rec.disabled = false;
+    rec.textContent = "Start reading";
+    status.textContent = "Model ready on this device. Tap Start reading, read the passage, then tap Stop.";
+  } catch (e) {
+    rec.textContent = "Model unavailable";
+    status.textContent = "Could not load the speech model: " + e.message;
+  }
+})();
+
+async function toMono16k(blob) {
+  const buf = await blob.arrayBuffer();
+  const ctx = new AudioContext({ sampleRate: 16000 });
+  const audio = await ctx.decodeAudioData(buf);
+  ctx.close();
+  const ch = audio.numberOfChannels, len = audio.length, out = new Float32Array(len);
+  for (let c = 0; c < ch; c++) { const d = audio.getChannelData(c); for (let i = 0; i < len; i++) out[i] += d[i] / ch; }
+  return { samples: out, seconds: audio.duration };
+}
+
+async function analyse(blob) {
+  rec.disabled = true;
+  status.textContent = "Listening back to your reading on this device…";
+  try {
+    const { samples, seconds } = await toMono16k(blob);
+    const out = await transcriber(samples, { chunk_length_s: 30, stride_length_s: 5 });
+    const r = score(passages[level.value].text, out.text, seconds);
+    showPassage(r.marks);
+    $("acc").textContent = Math.round(r.accuracy * 100) + "%";
+    $("wcpm").textContent = r.wcpm;
+    $("missed").textContent = r.total - r.correct;
+    $("band").textContent = r.band;
+    $("heard").textContent = "Heard: " + out.text.trim();
+    $("results").hidden = false;
+    status.textContent = `Done. Reading took ${seconds.toFixed(1)} seconds.`;
+  } catch (e) {
+    status.textContent = "Something went wrong: " + e.message;
+  }
+  rec.disabled = false;
+}
+
+let mr = null, chunks = [];
+rec.addEventListener("click", async () => {
+  if (mr && mr.state === "recording") { mr.stop(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    chunks = [];
+    mr = new MediaRecorder(stream);
+    mr.ondataavailable = e => chunks.push(e.data);
+    mr.onstop = () => {
+      stream.getTracks().forEach(t => t.stop());
+      rec.textContent = "Start reading";
+      rec.classList.add("main");
+      analyse(new Blob(chunks, { type: mr.mimeType }));
+    };
+    mr.start();
+    rec.textContent = "Stop";
+    status.textContent = "Recording… read the passage aloud, then tap Stop.";
+  } catch (e) {
+    status.textContent = "Microphone not available: " + e.message;
+  }
+});
+
+$("file").addEventListener("change", e => {
+  const f = e.target.files[0];
+  if (f && transcriber) analyse(f);
+  else if (f) status.textContent = "Please wait for the model to finish loading.";
+});
+}
+</script>
+</body>
+</html>
