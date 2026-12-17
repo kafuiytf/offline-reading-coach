@@ -2,7 +2,7 @@
 
 **Status: early prototype. A browser demo (`index.html`) lets you read a passage aloud and get word-level accuracy and words-correct-per-minute, using a small open speech model that runs on your device. It has not yet been tested with learners. The offline Android app described below is still to be built, here in the open.**
 
-**Try the demo:** https://YOUR-GITHUB-USERNAME.github.io/offline-reading-coach/
+**Try the demo:** https://kafuiytf.github.io/offline-reading-coach/
 
 A small speech model that runs on a low-cost Android phone with no internet. It listens to a learner read aloud, estimates their reading level and gives them practice at that level. Children's voice data stays on the device or with the school.
 
